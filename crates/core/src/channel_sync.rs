@@ -239,7 +239,8 @@ impl<R: Remote> SyncEngine<R> {
         let page = self.remote.channel_messages_at(cursor).await?;
         let mut records = thread_records(channel_id, &page.items);
         self.apply_chat_emotions(channel_id, &mut records).await;
-        self.ingest(channel_id, records.clone())?;
+        // The page can be older than an edit that a delta stored while it was loading.
+        self.ingest_with(channel_id, records.clone(), true, false)?;
         let page_oldest = records.iter().map(|record| record.created_at).min();
         // A link back to the same page would be asked for again and again.
         let next_link = page.next_link.filter(|link| link != cursor);

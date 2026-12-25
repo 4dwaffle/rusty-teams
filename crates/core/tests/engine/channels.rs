@@ -831,6 +831,44 @@ async fn a_fill_goes_on_over_pages_with_few_posts_up_to_a_limit() {
 }
 
 #[tokio::test]
+async fn a_filled_page_keeps_newer_edits_and_gets_its_links() {
+    let fake = Arc::new(Fake::default());
+    let engine = unread_channel(&fake, 40).await;
+    let linked = "m0005".to_owned();
+    for post in fake.channel_pages.lock().unwrap().iter_mut().flatten() {
+        if post.id == linked {
+            post.body = serde_json::from_value(json!({
+                "contentType": "html",
+                "content": "<a href=\"https://example.com\">link</a>"
+            }))
+            .unwrap();
+        }
+    }
+    *fake.link_pages.lock().unwrap() = vec![chatsvc::MessageLinks {
+        message_id: linked.clone(),
+        links_json: r#"[{"url":"https://example.com"}]"#.into(),
+    }];
+    engine.fetch_newer_for_view(CHANNEL).await.unwrap();
+
+    // A delta brings an edit of a post that the older page still has unedited.
+    let mut edited = dated_post(6);
+    edited.last_edited_date_time = Some(chrono::Utc::now());
+    edited.body =
+        serde_json::from_value(json!({"contentType": "html", "content": "<p>edited</p>"})).unwrap();
+    let edited_id = edited.id.clone();
+    *fake.delta_items.lock().unwrap() = vec![edited];
+    engine.fetch_newer_for_view(CHANNEL).await.unwrap();
+
+    engine.fill_channel(CHANNEL).await.unwrap();
+    let stored = engine
+        .store()
+        .messages_by_id(CHANNEL, &[edited_id.clone(), linked.clone()])
+        .unwrap();
+    assert_eq!(stored[&edited_id].body_html, "<p>edited</p>");
+    assert!(stored[&linked].links_json.contains("example.com"));
+}
+
+#[tokio::test]
 async fn an_interrupted_fill_goes_on_the_next_time_the_channel_opens() {
     let fake = Arc::new(Fake::default());
     let engine = unread_channel(&fake, 90).await;

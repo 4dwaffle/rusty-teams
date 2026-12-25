@@ -38,8 +38,8 @@ const META_TENANT_ID: &str = "me_home_tenant_id";
 const META_DISPLAY_NAME: &str = "me_display_name";
 const META_EMAIL: &str = "me_email";
 const META_UPN: &str = "me_upn";
-/// Older pages one [`SyncEngine::fill_channel`] loads: two are enough unless many of their posts
-/// are events, which are not stored.
+/// Older loads of one [`SyncEngine::fill_channel`]: two are enough unless many of their posts are
+/// events, which are not stored.
 const MAX_FILL_PAGES: usize = 5;
 
 /// The user whose chats `store` holds; `None` before the first sync.
@@ -322,14 +322,28 @@ impl<R: Remote> SyncEngine<R> {
         if self.store.channel(conversation_id)?.is_none() {
             return Ok(());
         }
+        let mut filled = Vec::new();
+        let mut result = Ok(());
         for _ in 0..MAX_FILL_PAGES {
-            if self.store.post_count(conversation_id)? >= self.config.page_size
-                || self.load_older(conversation_id).await?.is_empty()
-            {
+            if self.store.post_count(conversation_id)? >= self.config.page_size {
                 break;
             }
+            match self.load_older(conversation_id).await {
+                Ok(records) if records.is_empty() => break,
+                Ok(records) => filled.extend(records),
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
         }
-        Ok(())
+        // A full first page gets its link previews with the fetch.
+        let mut records: Vec<_> = filled.iter_mut().collect();
+        let links_changed = self.attach_links(conversation_id, &mut records).await;
+        if links_changed {
+            self.announce(conversation_id, true);
+        }
+        result
     }
 
     async fn fetch_newer_sized(
@@ -966,7 +980,7 @@ impl<R: Remote> SyncEngine<R> {
     /// of the delta.
     /// `fill_unknown`: the records are the chat's newest, so they may fill a line never known (see
     /// [`store::Store::update_chat_preview`]); an older page or a window around a message must not.
-    fn ingest_with(
+    pub(crate) fn ingest_with(
         &self,
         conversation_id: &str,
         records: Vec<MessageRecord>,
